@@ -23,6 +23,12 @@ SERVICES = [
         "command": ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001", "--reload"],
         "url": "http://localhost:8001",
     },
+    {
+        "name": "Rate Limiter (Burst & Budget Gateway)",
+        "cwd": REPO_ROOT / "promptforge" / "rate-limiter",
+        "command": ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002", "--reload"],
+        "url": "http://localhost:8002",
+    },
 ]
 
 
@@ -50,9 +56,9 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    print("=" * 60)
-    print("  Starting PromptForge Services")
-    print("=" * 60)
+    print("=" * 65)
+    print("  Starting PromptForge Multi-Service Architecture")
+    print("=" * 65)
 
     for service in SERVICES:
         name = service["name"]
@@ -69,9 +75,9 @@ def main():
         processes.append((name, proc))
         print(f"    -> Running at {url}")
 
-    print("-" * 60)
+    print("-" * 65)
     print("Press Ctrl+C to stop all services.")
-    print("-" * 60)
+    print("-" * 65)
 
     try:
         while True:

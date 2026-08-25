@@ -1,160 +1,239 @@
-### PromptForge - Multi-Service REST Client Tests
-### Compatible with the VS Code "REST Client" extension
+### =========================================================================== #
+### PromptForge - Real-World Tenant Lifecycle End-to-End Test Suite            #
+### Compatible with the VS Code "REST Client" extension                        #
+###                                                                             #
+### Run these requests in order (1.1 -> 6.3) to follow a complete tenant journey #
+### =========================================================================== #
 
 @costServiceUrl = http://localhost:8000
 @promptServiceUrl = http://localhost:8001
+@rateLimiterUrl = http://localhost:8002
+
+@tenantId = tenant_acme_corp
+@promptName = support_assistant
+
 
 ###############################################################################
-# =========================================================================== #
-#                      1. PROMPT GALLERY & VERSION SYSTEM                     #
-# =========================================================================== #
+# --------------------------------------------------------------------------- #
+# PHASE 1: TENANT ONBOARDING & BUDGET ALLOCATION                              #
+# --------------------------------------------------------------------------- #
 ###############################################################################
 
-### 1.1 Register Prompt Version: 'summarizer' v1.0.0 (Short summary template)
-POST {{promptServiceUrl}}/prompts/summarizer/versions
+### [STEP 1.1] Onboard New Tenant & Allocate Token Budget
+# Register tenant with a 50,000 token budget for the period and 80% soft limit warning threshold.
+POST {{costServiceUrl}}/tenants
+Content-Type: application/json
+
+{
+  "tenant_id": "{{tenantId}}",
+  "token_budget": 50000,
+  "soft_limit_pct": 0.8
+}
+
+### [STEP 1.2] (Optional) Configure Custom Burst Rate Limit in Redis
+# Sets max burst capacity to 3,000 tokens per 60-second rolling window.
+POST {{rateLimiterUrl}}/tenants/{{tenantId}}/rate-config
+Content-Type: application/json
+
+{
+  "capacity": 3000,
+  "window_seconds": 60
+}
+
+### [STEP 1.3] Verify Tenant's Clean Initial State
+# Initial token usage should be 0 and remaining budget should equal 50,000.
+GET {{costServiceUrl}}/tenants/{{tenantId}}/usage
+
+
+###############################################################################
+# --------------------------------------------------------------------------- #
+# PHASE 2: PROMPT CREATION & VERSION DEPLOYMENT                               #
+# --------------------------------------------------------------------------- #
+###############################################################################
+
+### [STEP 2.1] Deploy Initial Prompt Template (v1.0.0)
+# Create initial prompt version and activate it immediately.
+POST {{promptServiceUrl}}/prompts/{{promptName}}/versions
 Content-Type: application/json
 
 {
   "version_id": "v1.0.0",
-  "template": "Summarize the following text into bullet points:\n\n{text}",
+  "template": "You are a customer support agent. Summarize the following issue and list 2 key troubleshooting steps:\n\nCustomer Ticket:\n{ticket_text}",
   "activate": true
 }
 
-### 1.2 Register Prompt Version: 'summarizer' v2.0.0 (Detailed template)
-POST {{promptServiceUrl}}/prompts/summarizer/versions
+### [STEP 2.2] Verify v1.0.0 is the Live Active Version
+GET {{promptServiceUrl}}/prompts/{{promptName}}/active
+
+
+###############################################################################
+# --------------------------------------------------------------------------- #
+# PHASE 3: PRODUCTION SERVING & USAGE SYNCHRONIZATION                         #
+# --------------------------------------------------------------------------- #
+###############################################################################
+
+### [STEP 3.1] 1st Chat Request (via Public Rate Limiter Gateway)
+# Flow: RateLimiter (Redis Burst Check) -> CostService (Budget Check) -> PromptService (/generate -> Gemini LLM -> CostService /usage sync)
+POST {{rateLimiterUrl}}/v1/chat
+Content-Type: application/json
+
+{
+  "tenant_id": "{{tenantId}}",
+  "prompt_name": "{{promptName}}",
+  "variables": {
+    "ticket_text": "I was charged twice on my credit card for invoice #INV-49201. Please help refund the duplicate transaction."
+  }
+}
+
+### [STEP 3.2] 2nd Chat Request (via Public Rate Limiter Gateway)
+POST {{rateLimiterUrl}}/v1/chat
+Content-Type: application/json
+
+{
+  "tenant_id": "{{tenantId}}",
+  "prompt_name": "{{promptName}}",
+  "variables": {
+    "ticket_text": "Cannot login to my account since yesterday. Password reset email is not arriving in my inbox or spam."
+  }
+}
+
+### [STEP 3.3] Inspect Tenant Ledger After Live Calls
+# Notice that actual tokens used and remaining budget are automatically updated in SQLite!
+GET {{costServiceUrl}}/tenants/{{tenantId}}/usage
+
+
+###############################################################################
+# --------------------------------------------------------------------------- #
+# PHASE 4: PROMPT ITERATION, LLM JUDGE EVALUATION & PROMOTION                 #
+# --------------------------------------------------------------------------- #
+###############################################################################
+
+### [STEP 4.1] Register Improved Prompt Template (v2.0.0)
+# Add an enhanced version with urgency and action plan formatting (kept unactivated first).
+POST {{promptServiceUrl}}/prompts/{{promptName}}/versions
 Content-Type: application/json
 
 {
   "version_id": "v2.0.0",
-  "template": "Provide a detailed executive analysis of the following text:\n\n{text}",
+  "template": "You are an expert AI support specialist. Analyze this customer ticket:\n1. Classify Urgency (High/Medium/Low)\n2. Summarize Problem\n3. Provide Resolution Action Plan\n\nTicket:\n{ticket_text}",
   "activate": false
 }
 
-### 1.3 Register Prompt Version: 'sentiment_classifier' v1.0.0
-POST {{promptServiceUrl}}/prompts/sentiment_classifier/versions
+### [STEP 4.2] Verify Active Version is Still v1.0.0 (Zero-downtime safety)
+GET {{promptServiceUrl}}/prompts/{{promptName}}/active
+
+### [STEP 4.3] POST /prompts/{name}/evaluate - Single LLM Judge Call Across 5 Documents
+# Stitches v1.0.0 (baseline) and v2.0.0 (candidate) with 5 test documents into ONE judge call.
+# Returns win rate, average score delta, and rollback recommendation.
+POST {{promptServiceUrl}}/prompts/{{promptName}}/evaluate
 Content-Type: application/json
 
 {
-  "version_id": "v1.0.0",
-  "template": "Classify the sentiment of the following customer review as POSITIVE, NEGATIVE, or NEUTRAL:\n\nReview: {review}\nSentiment:",
-  "activate": true
+  "candidate_version": "v2.0.0",
+  "baseline_version": "v1.0.0",
+  "auto_rollback": false
 }
 
-### 1.4 Get Currently Active Version for 'summarizer' (Should be v1.0.0)
-GET {{promptServiceUrl}}/prompts/summarizer/active
-
-### 1.5 List All Registered Versions for 'summarizer'
-GET {{promptServiceUrl}}/prompts/summarizer/versions
-
-### 1.6 Atomically Activate Version v2.0.0 (Switch Active)
-POST {{promptServiceUrl}}/prompts/summarizer/activate
+### [STEP 4.4] Atomically Promote v2.0.0 to Live
+# If evaluation passed, promote v2.0.0 live.
+POST {{promptServiceUrl}}/prompts/{{promptName}}/activate
 Content-Type: application/json
 
 {
   "version_id": "v2.0.0"
 }
 
-### 1.7 Verify Active Version is now v2.0.0
-GET {{promptServiceUrl}}/prompts/summarizer/active
-
-### 1.8 Rollback: Atomically Switch back to v1.0.0
-POST {{promptServiceUrl}}/prompts/summarizer/activate
+### [STEP 4.5] 3rd Chat Request - Executed on the Newly Promoted v2.0.0
+POST {{rateLimiterUrl}}/v1/chat
 Content-Type: application/json
 
 {
-  "version_id": "v1.0.0"
-}
-
-### 1.9 POST /generate - Serving Path (Renders active version, tracks tokens, reports usage to Cost Service)
-POST {{promptServiceUrl}}/generate
-Content-Type: application/json
-
-{
-  "tenant_id": "tenant_alpha",
-  "prompt_name": "summarizer",
+  "tenant_id": "{{tenantId}}",
+  "prompt_name": "{{promptName}}",
   "variables": {
-    "text": "Q3 quarterly results shows 25% revenue growth and strong user acquisition."
+    "ticket_text": "Production API endpoint /auth/token is throwing HTTP 500 errors for all EU customers."
   }
 }
 
 
 ###############################################################################
-# =========================================================================== #
-#                         2. COST & BUDGET SERVICE                            #
-# =========================================================================== #
+# --------------------------------------------------------------------------- #
+# PHASE 5: ROLLBACK EVALUATION & TRIGGER                                      #
+# --------------------------------------------------------------------------- #
 ###############################################################################
 
-### 2.1 Register Tenant Alpha (Token Budget: 100,000 tokens, 80% soft limit)
-POST {{costServiceUrl}}/tenants
+### [STEP 5.1] Register a Degraded / Bad Prompt Template (v3.0.0)
+POST {{promptServiceUrl}}/prompts/{{promptName}}/versions
 Content-Type: application/json
 
 {
-  "tenant_id": "tenant_alpha",
-  "token_budget": 100000,
-  "soft_limit_pct": 0.8
+  "version_id": "v3.0.0",
+  "template": "Say ok to: {ticket_text}",
+  "activate": false
 }
 
-### 2.2 Register Tenant Beta (Token Budget: 50,000 tokens, 70% soft limit)
-POST {{costServiceUrl}}/tenants
+### [STEP 5.2] Run Judge Evaluation on Bad Candidate v3.0.0 vs Baseline v2.0.0
+# The LLM judge detects degradation, scores delta negatively, and flags rollback_recommended: true!
+POST {{promptServiceUrl}}/prompts/{{promptName}}/evaluate
 Content-Type: application/json
 
 {
-  "tenant_id": "tenant_beta",
-  "token_budget": 50000,
-  "soft_limit_pct": 0.7
+  "candidate_version": "v3.0.0",
+  "baseline_version": "v2.0.0",
+  "auto_rollback": true
 }
 
-### 2.3 Register Tenant Gamma (Small Token Budget: 2,000 tokens, default soft limit)
-POST {{costServiceUrl}}/tenants
+### [STEP 5.3] Instant Rollback (Manual switch back to v2.0.0 if needed)
+POST {{promptServiceUrl}}/prompts/{{promptName}}/activate
 Content-Type: application/json
 
 {
-  "tenant_id": "tenant_gamma",
-  "token_budget": 2000,
-  "soft_limit_pct": 0.8
+  "version_id": "v2.0.0"
 }
 
-### 2.4 Budget Check: Normal Request (Tenant Alpha - 2,500 tokens -> Allowed)
+### [STEP 5.4] 4th Chat Request - Verifying Serving on Stable v2.0.0
+POST {{rateLimiterUrl}}/v1/chat
+Content-Type: application/json
+
+{
+  "tenant_id": "{{tenantId}}",
+  "prompt_name": "{{promptName}}",
+  "variables": {
+    "ticket_text": "How do I add a new team member to our organization workspace?"
+  }
+}
+
+
+###############################################################################
+# --------------------------------------------------------------------------- #
+# PHASE 6: LIMITS, AUDIT & BREAKDOWN                                          #
+# --------------------------------------------------------------------------- #
+###############################################################################
+
+### [STEP 6.1] Test Burst Protection Rejection
+# Requesting 4,000 estimated tokens exceeds tenant's 3,000 burst ceiling (Expect HTTP 429).
+POST {{rateLimiterUrl}}/v1/chat
+Content-Type: application/json
+
+{
+  "tenant_id": "{{tenantId}}",
+  "prompt_name": "{{promptName}}",
+  "variables": {
+    "ticket_text": "Simulating heavy burst payload..."
+  },
+  "estimated_tokens": 4000
+}
+
+### [STEP 6.2] Pre-call Periodic Budget Check
+# Query remaining period budget without consuming burst bucket or making LLM call.
 POST {{costServiceUrl}}/budget/check
 Content-Type: application/json
 
 {
-  "tenant_id": "tenant_alpha",
-  "estimated_tokens": 2500
+  "tenant_id": "{{tenantId}}",
+  "estimated_tokens": 500
 }
 
-### 2.5 Budget Check: Near Soft Limit (Tenant Alpha - 85,000 tokens -> Allowed, Past Soft Limit)
-POST {{costServiceUrl}}/budget/check
-Content-Type: application/json
-
-{
-  "tenant_id": "tenant_alpha",
-  "estimated_tokens": 85000
-}
-
-### 2.6 Budget Check: Over Budget (Tenant Gamma - 2,500 tokens on 2,000 budget -> Denied)
-POST {{costServiceUrl}}/budget/check
-Content-Type: application/json
-
-{
-  "tenant_id": "tenant_gamma",
-  "estimated_tokens": 2500
-}
-
-### 2.7 Record Usage directly (Token-based)
-POST {{costServiceUrl}}/usage
-Content-Type: application/json
-
-{
-  "tenant_id": "tenant_alpha",
-  "prompt_name": "sentiment_classifier",
-  "version_id": "v1.0.0",
-  "tokens_in": 1200,
-  "tokens_out": 300
-}
-
-### 2.8 Get Full Token Usage Ledger for Tenant Alpha (broken down by prompt & version)
-GET {{costServiceUrl}}/tenants/tenant_alpha/usage
-
-### 2.9 Get Full Token Usage Ledger for Tenant Beta
-GET {{costServiceUrl}}/tenants/tenant_beta/usage
+### [STEP 6.3] Full Tenant Ledger & Audit Trail
+# Returns total tokens used, remaining budget, and breakdown across all prompt versions.
+GET {{costServiceUrl}}/tenants/{{tenantId}}/usage

@@ -75,6 +75,9 @@ def create_version(
             """
             INSERT INTO prompt_versions (prompt_name, version_id, template, status, created_at)
             VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(prompt_name, version_id) DO UPDATE SET
+                template = excluded.template,
+                status = excluded.status
             """,
             (prompt_name, version_id, template, status, now),
         )
@@ -138,6 +141,19 @@ def get_active_version(
         return dict(row) if row else None
 
 
+def get_version(
+    prompt_name: str, version_id: str, db_path: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM prompt_versions WHERE prompt_name = ? AND version_id = ?",
+            (prompt_name, version_id),
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
 def list_versions(
     prompt_name: str, db_path: Optional[str] = None
 ) -> List[Dict[str, Any]]:
@@ -148,3 +164,4 @@ def list_versions(
             (prompt_name,),
         )
         return [dict(row) for row in cursor.fetchall()]
+

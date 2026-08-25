@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-Inspect the top 10 rows from SQLite database tables:
-- cost_service.db: tenants, usage_records
-- prompt_service.db: prompt_versions
+Inspect:
+1. SQLite: cost_service.db (tenants, usage_records)
+2. SQLite: prompt_service.db (prompt_versions)
+3. Managed Redis: Live keys (rate:config:*, rate:burst:*)
 """
 import os
 import sqlite3
 from pathlib import Path
+from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(REPO_ROOT / ".env")
+
 
 def find_cost_db() -> Path:
     env_path = os.environ.get("SQLITE_DB_PATH")
@@ -130,12 +134,48 @@ def inspect_prompt_db():
     conn.close()
 
 
+def inspect_managed_redis():
+    redis_url = os.environ.get("REDIS_URL")
+    print(f"\n[Managed Redis Database]")
+    if not redis_url:
+        print("  [!] REDIS_URL not configured in .env")
+        return
+
+    try:
+        import redis
+        client = redis.from_url(redis_url, decode_responses=True)
+        ping_ok = client.ping()
+        print(f"  Connection: Active (ping={ping_ok})")
+
+        keys = client.keys("rate:*")
+        rows = []
+        for k in keys:
+            k_type = client.type(k)
+            ttl = client.ttl(k)
+            if k_type == "hash":
+                val = str(client.hgetall(k))
+            elif k_type == "string":
+                val = str(client.get(k))
+            else:
+                val = str(k_type)
+            rows.append([k, k_type, val, f"{ttl}s" if ttl > 0 else ("Persist" if ttl == -1 else "None")])
+
+        print_table(
+            "LIVE REDIS KEYS",
+            ["Key", "Type", "Value / Payload", "TTL Remaining"],
+            rows,
+        )
+    except Exception as e:
+        print(f"  [!] Redis connection error: {e}")
+
+
 def main():
-    print("=" * 60)
-    print(" SQLite Databases Overview")
-    print("=" * 60)
+    print("=" * 70)
+    print(" PromptForge Database & Storage State Overview")
+    print("=" * 70)
     inspect_cost_db()
     inspect_prompt_db()
+    inspect_managed_redis()
 
 
 if __name__ == "__main__":
