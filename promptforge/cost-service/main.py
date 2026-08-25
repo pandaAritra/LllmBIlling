@@ -61,7 +61,7 @@ class UsageRecordRequest(BaseModel):
     version_id: str = Field(..., description="Prompt version identifier")
     tokens_in: int = Field(..., ge=0, description="Input/prompt tokens consumed")
     tokens_out: int = Field(..., ge=0, description="Output/completion tokens consumed")
-    cost_usd: float = Field(..., ge=0.0, description="Estimated/calculated USD cost")
+    cost_usd: float = Field(0.0, ge=0.0, description="Optional USD cost (default 0.0)")
     timestamp: Optional[str] = Field(None, description="ISO timestamp of LLM call (optional)")
 
 

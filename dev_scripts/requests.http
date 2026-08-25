@@ -16,17 +16,17 @@ Content-Type: application/json
 
 {
   "version_id": "v1.0.0",
-  "template": "Summarize the following document into 2 key bullet points:\n\n{text}",
+  "template": "Summarize the following text into bullet points:\n\n{text}",
   "activate": true
 }
 
-### 1.2 Register Prompt Version: 'summarizer' v2.0.0 (Executive summary template)
+### 1.2 Register Prompt Version: 'summarizer' v2.0.0 (Detailed template)
 POST {{promptServiceUrl}}/prompts/summarizer/versions
 Content-Type: application/json
 
 {
   "version_id": "v2.0.0",
-  "template": "You are a senior analyst. Provide a detailed executive summary of the following document:\n\n{text}",
+  "template": "Provide a detailed executive analysis of the following text:\n\n{text}",
   "activate": false
 }
 
@@ -46,7 +46,7 @@ GET {{promptServiceUrl}}/prompts/summarizer/active
 ### 1.5 List All Registered Versions for 'summarizer'
 GET {{promptServiceUrl}}/prompts/summarizer/versions
 
-### 1.6 Atomically Activate Version v2.0.0 (Promote/Switch Active)
+### 1.6 Atomically Activate Version v2.0.0 (Switch Active)
 POST {{promptServiceUrl}}/prompts/summarizer/activate
 Content-Type: application/json
 
@@ -65,7 +65,7 @@ Content-Type: application/json
   "version_id": "v1.0.0"
 }
 
-### 1.9 POST /generate - The Serving Path (Renders template, calls LLM, records usage to Cost Service)
+### 1.9 POST /generate - Serving Path (Renders active version, tracks tokens, reports usage to Cost Service)
 POST {{promptServiceUrl}}/generate
 Content-Type: application/json
 
@@ -73,21 +73,8 @@ Content-Type: application/json
   "tenant_id": "tenant_alpha",
   "prompt_name": "summarizer",
   "variables": {
-    "text": "Q3 product launch exceeded market targets by 24%, with user onboarding accelerating across enterprise accounts."
+    "text": "Q3 quarterly results shows 25% revenue growth and strong user acquisition."
   }
-}
-
-### 1.10 POST /judge/evaluate - Judge Evaluation & Automatic Rollback Trigger
-POST {{promptServiceUrl}}/judge/evaluate
-Content-Type: application/json
-
-{
-  "prompt_name": "summarizer",
-  "current_version": "v2.0.0",
-  "target_rollback_version": "v1.0.0",
-  "response_text": "Short bad output",
-  "min_length": 50,
-  "threshold": 0.8
 }
 
 
@@ -97,7 +84,7 @@ Content-Type: application/json
 # =========================================================================== #
 ###############################################################################
 
-### 2.1 Register Tenant Alpha (Standard Budget: 100,000 tokens, 80% soft limit)
+### 2.1 Register Tenant Alpha (Token Budget: 100,000 tokens, 80% soft limit)
 POST {{costServiceUrl}}/tenants
 Content-Type: application/json
 
@@ -107,7 +94,7 @@ Content-Type: application/json
   "soft_limit_pct": 0.8
 }
 
-### 2.2 Register Tenant Beta (Custom Budget: 50,000 tokens, 70% soft limit)
+### 2.2 Register Tenant Beta (Token Budget: 50,000 tokens, 70% soft limit)
 POST {{costServiceUrl}}/tenants
 Content-Type: application/json
 
@@ -117,7 +104,7 @@ Content-Type: application/json
   "soft_limit_pct": 0.7
 }
 
-### 2.3 Register Tenant Gamma (Small Budget: 2,000 tokens, default soft limit)
+### 2.3 Register Tenant Gamma (Small Token Budget: 2,000 tokens, default soft limit)
 POST {{costServiceUrl}}/tenants
 Content-Type: application/json
 
@@ -154,7 +141,7 @@ Content-Type: application/json
   "estimated_tokens": 2500
 }
 
-### 2.7 Record Usage directly (Manual or Test Call)
+### 2.7 Record Usage directly (Token-based)
 POST {{costServiceUrl}}/usage
 Content-Type: application/json
 
@@ -163,13 +150,11 @@ Content-Type: application/json
   "prompt_name": "sentiment_classifier",
   "version_id": "v1.0.0",
   "tokens_in": 1200,
-  "tokens_out": 300,
-  "cost_usd": 0.00225,
-  "timestamp": "2026-08-25T10:15:30Z"
+  "tokens_out": 300
 }
 
-### 2.8 Get Full Usage Ledger for Tenant Alpha (shows prompt & version breakdown)
+### 2.8 Get Full Token Usage Ledger for Tenant Alpha (broken down by prompt & version)
 GET {{costServiceUrl}}/tenants/tenant_alpha/usage
 
-### 2.9 Get Full Usage Ledger for Tenant Beta
+### 2.9 Get Full Token Usage Ledger for Tenant Beta
 GET {{costServiceUrl}}/tenants/tenant_beta/usage
