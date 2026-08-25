@@ -1,0 +1,167 @@
+### PromptForge - Cost & Budget Service REST Client Tests
+### Compatible with the VS Code "REST Client" extension
+
+@baseUrl = http://localhost:8000
+
+###############################################################################
+# 1. TENANT REGISTRATION
+###############################################################################
+
+### 1.1 Register Tenant Alpha (Standard Budget: 100,000 tokens, 80% soft limit)
+POST {{baseUrl}}/tenants
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "token_budget": 100000,
+  "soft_limit_pct": 0.8
+}
+
+### 1.2 Register Tenant Beta (Custom Budget: 50,000 tokens, 70% soft limit)
+POST {{baseUrl}}/tenants
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_beta",
+  "token_budget": 50000,
+  "soft_limit_pct": 0.7
+}
+
+### 1.3 Register Tenant Gamma (Small Budget: 2,000 tokens, default soft limit)
+POST {{baseUrl}}/tenants
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_gamma",
+  "token_budget": 2000,
+  "soft_limit_pct": 0.8
+}
+
+
+###############################################################################
+# 2. BUDGET CHECKS (Called before LLM call)
+###############################################################################
+
+### 2.1 Budget Check: Normal Request (Tenant Alpha - 2,500 tokens -> Allowed, Under Soft Limit)
+POST {{baseUrl}}/budget/check
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "estimated_tokens": 2500
+}
+
+### 2.2 Budget Check: Near Soft Limit (Tenant Alpha - 85,000 tokens -> Allowed, Past Soft Limit)
+POST {{baseUrl}}/budget/check
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "estimated_tokens": 85000
+}
+
+### 2.3 Budget Check: Over Budget (Tenant Gamma - 2,500 tokens on 2,000 budget -> Denied)
+POST {{baseUrl}}/budget/check
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_gamma",
+  "estimated_tokens": 2500
+}
+
+### 2.4 Budget Check: Unknown Tenant (Should return 404)
+POST {{baseUrl}}/budget/check
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_non_existent",
+  "estimated_tokens": 500
+}
+
+
+###############################################################################
+# 3. RECORD USAGE (Called after completed LLM call)
+###############################################################################
+
+### 3.1 Record Usage: Tenant Alpha - Sentiment Analyzer v1.0.0
+POST {{baseUrl}}/usage
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "prompt_name": "sentiment_analyzer",
+  "version_id": "v1.0.0",
+  "tokens_in": 1200,
+  "tokens_out": 300,
+  "cost_usd": 0.00225,
+  "timestamp": "2026-08-25T10:15:30Z"
+}
+
+### 3.2 Record Usage: Tenant Alpha - Sentiment Analyzer v1.1.0
+POST {{baseUrl}}/usage
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "prompt_name": "sentiment_analyzer",
+  "version_id": "v1.1.0",
+  "tokens_in": 2500,
+  "tokens_out": 800,
+  "cost_usd": 0.00495,
+  "timestamp": "2026-08-25T10:30:00Z"
+}
+
+### 3.3 Record Usage: Tenant Alpha - Document Summarizer v2.0.0
+POST {{baseUrl}}/usage
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "prompt_name": "document_summarizer",
+  "version_id": "v2.0.0",
+  "tokens_in": 35000,
+  "tokens_out": 12000,
+  "cost_usd": 0.07050,
+  "timestamp": "2026-08-25T11:00:00Z"
+}
+
+### 3.4 Record Usage: Tenant Alpha - Document Summarizer v2.0.0 (Second Call)
+POST {{baseUrl}}/usage
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_alpha",
+  "prompt_name": "document_summarizer",
+  "version_id": "v2.0.0",
+  "tokens_in": 28000,
+  "tokens_out": 9500,
+  "cost_usd": 0.05625,
+  "timestamp": "2026-08-25T11:45:00Z"
+}
+
+### 3.5 Record Usage: Tenant Beta - Code Reviewer v1.0.0
+POST {{baseUrl}}/usage
+Content-Type: application/json
+
+{
+  "tenant_id": "tenant_beta",
+  "prompt_name": "code_reviewer",
+  "version_id": "v1.0.0",
+  "tokens_in": 15000,
+  "tokens_out": 5000,
+  "cost_usd": 0.03000
+}
+
+
+###############################################################################
+# 4. USAGE LEDGER & BREAKDOWN (GET)
+###############################################################################
+
+### 4.1 Get Full Usage Ledger for Tenant Alpha (shows prompt & version breakdown)
+GET {{baseUrl}}/tenants/tenant_alpha/usage
+
+### 4.2 Get Full Usage Ledger for Tenant Beta
+GET {{baseUrl}}/tenants/tenant_beta/usage
+
+### 4.3 Get Full Usage Ledger for Non-Existent Tenant (Should return 404)
+GET {{baseUrl}}/tenants/tenant_unknown/usage
