@@ -30,19 +30,22 @@ Content-Type: application/json
   "soft_limit_pct": 0.8
 }
 
-### [STEP 1.2] (Optional) Configure Custom Burst Rate Limit in Redis
-# Sets max burst capacity to 3,000 tokens per 60-second rolling window.
+### [STEP 1.2] Configure Burst Token Bucket in Redis
+# Bucket ceiling: 3,000 tokens. Refills at 2,000 tokens per minute when depleted.
 POST {{rateLimiterUrl}}/tenants/{{tenantId}}/rate-config
 Content-Type: application/json
 
 {
   "capacity": 3000,
-  "window_seconds": 60
+  "refill_rate": 2000
 }
 
 ### [STEP 1.3] Verify Tenant's Clean Initial State
 # Initial token usage should be 0 and remaining budget should equal 50,000.
 GET {{costServiceUrl}}/tenants/{{tenantId}}/usage
+
+### [STEP 1.4] Verify Burst Bucket Config from Redis
+GET {{rateLimiterUrl}}/tenants/{{tenantId}}/rate-config
 
 
 ###############################################################################
@@ -73,7 +76,8 @@ GET {{promptServiceUrl}}/prompts/{{promptName}}/active
 ###############################################################################
 
 ### [STEP 3.1] 1st Chat Request (via Public Rate Limiter Gateway)
-# Flow: RateLimiter (Redis Burst Check) -> CostService (Budget Check) -> PromptService (/generate -> Gemini LLM -> CostService /usage sync)
+# Flow: RateLimiter (Redis Burst Check) -> CostService (Budget Check)
+#       -> PromptService (/generate -> Gemini LLM -> CostService /usage sync)
 POST {{rateLimiterUrl}}/v1/chat
 Content-Type: application/json
 
@@ -122,7 +126,7 @@ Content-Type: application/json
 ### [STEP 4.2] Verify Active Version is Still v1.0.0 (Zero-downtime safety)
 GET {{promptServiceUrl}}/prompts/{{promptName}}/active
 
-### [STEP 4.3] POST /prompts/{name}/evaluate - Single LLM Judge Call Across 5 Documents
+### [STEP 4.3] POST /prompts/{name}/evaluate — Single LLM Judge Call Across 5 Documents
 # Stitches v1.0.0 (baseline) and v2.0.0 (candidate) with 5 test documents into ONE judge call.
 # Returns win rate, average score delta, and rollback recommendation.
 POST {{promptServiceUrl}}/prompts/{{promptName}}/evaluate
@@ -143,7 +147,7 @@ Content-Type: application/json
   "version_id": "v2.0.0"
 }
 
-### [STEP 4.5] 3rd Chat Request - Executed on the Newly Promoted v2.0.0
+### [STEP 4.5] 3rd Chat Request — Executed on the Newly Promoted v2.0.0
 POST {{rateLimiterUrl}}/v1/chat
 Content-Type: application/json
 
@@ -191,7 +195,7 @@ Content-Type: application/json
   "version_id": "v2.0.0"
 }
 
-### [STEP 5.4] 4th Chat Request - Verifying Serving on Stable v2.0.0
+### [STEP 5.4] 4th Chat Request — Verifying Serving on Stable v2.0.0
 POST {{rateLimiterUrl}}/v1/chat
 Content-Type: application/json
 
@@ -212,6 +216,7 @@ Content-Type: application/json
 
 ### [STEP 6.1] Test Burst Protection Rejection
 # Requesting 4,000 estimated tokens exceeds tenant's 3,000 burst ceiling (Expect HTTP 429).
+# The bucket refills at 2,000 tokens/min, so Retry-After header will indicate wait time.
 POST {{rateLimiterUrl}}/v1/chat
 Content-Type: application/json
 

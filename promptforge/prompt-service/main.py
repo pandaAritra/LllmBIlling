@@ -99,13 +99,12 @@ DEFAULT_BENCHMARK_INPUTS = [
 
 
 def render_template(template: str, variables: Dict[str, Any]) -> str:
-    """Renders template with variables."""
+    """Renders template with variables. Missing keys are left as <key> placeholders."""
     def replacer(match):
         key = match.group(1)
-        if key not in variables:
-            # Fallback to empty or key representation if missing
-            return str(variables.get(key, f"<{key}>"))
-        return str(variables[key])
+        if key in variables:
+            return str(variables[key])
+        return f"<{key}>"
     return re.sub(r"\{([a-zA-Z0-9_]+)\}", replacer, template)
 
 

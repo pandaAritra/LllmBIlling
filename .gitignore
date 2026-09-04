@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# SQLite databases (generated at runtime)
+*.db
+
+# Redis dump files
+dump.rdb
+
+# Environment secrets
+.env

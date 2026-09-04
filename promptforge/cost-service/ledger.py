@@ -1,11 +1,14 @@
+import os
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
-import os
+
+DEFAULT_DB_FILE = str(Path(__file__).resolve().parent / "cost_service.db")
 
 
 def get_db_path() -> str:
-    return os.environ.get("SQLITE_DB_PATH", "cost_service.db")
+    return os.environ.get("SQLITE_DB_PATH", DEFAULT_DB_FILE)
 
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:

@@ -1,6 +1,7 @@
 import os
 from typing import Any, Dict, Optional
 import httpx
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -12,8 +13,6 @@ from burst import (
     get_redis_client,
 )
 from budget import check_period_budget
-
-from contextlib import asynccontextmanager
 
 load_dotenv()
 
@@ -34,7 +33,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="PromptForge Rate Limiter & Gateway",
-    description="Enforces per-tenant Redis burst token buckets and Cost Service periodic token budgets before routing to Prompt Service.",
+    description=(
+        "Enforces per-tenant Redis refill token buckets (burst control) "
+        "and Cost Service periodic token budgets before routing to Prompt Service."
+    ),
     lifespan=lifespan,
 )
 
@@ -42,15 +44,23 @@ app = FastAPI(
 class ChatRequest(BaseModel):
     tenant_id: str = Field(..., description="Tenant ID making the request")
     prompt_name: str = Field(..., description="Prompt name to serve")
-    variables: Dict[str, Any] = Field(default_factory=dict, description="Variables for template interpolation")
+    variables: Dict[str, Any] = Field(
+        default_factory=dict, description="Variables for template interpolation"
+    )
     estimated_tokens: Optional[int] = Field(
         None, gt=0, description="Optional explicit token estimate. If omitted, estimated automatically."
     )
 
 
 class RateConfigRequest(BaseModel):
-    capacity: int = Field(..., gt=0, description="Max burst token capacity for tenant")
-    window_seconds: int = Field(60, gt=0, description="Burst reset window in seconds (default 60s)")
+    capacity: int = Field(
+        ..., gt=0,
+        description="Max burst token bucket capacity (ceiling) for this tenant",
+    )
+    refill_rate: int = Field(
+        2000, gt=0,
+        description="Tokens added per minute when bucket is below capacity (default 2000)",
+    )
 
 
 def estimate_request_tokens(prompt_name: str, variables: Dict[str, Any]) -> int:
@@ -62,14 +72,14 @@ def estimate_request_tokens(prompt_name: str, variables: Dict[str, Any]) -> int:
 
 @app.post(
     "/tenants/{id}/rate-config",
-    summary="Configure custom burst token capacity and window for a tenant",
+    summary="Configure burst token bucket capacity and refill rate for a tenant",
 )
 def configure_tenant_rate(id: str, payload: RateConfigRequest):
     try:
         config = set_tenant_rate_config(
             tenant_id=id,
             capacity=payload.capacity,
-            window_seconds=payload.window_seconds,
+            refill_rate=payload.refill_rate,
         )
         return {"status": "success", "config": config}
     except Exception as e:
@@ -81,7 +91,7 @@ def configure_tenant_rate(id: str, payload: RateConfigRequest):
 
 @app.get(
     "/tenants/{id}/rate-config",
-    summary="Get current rate configuration for a tenant",
+    summary="Get current burst token bucket configuration for a tenant",
 )
 def get_rate_config(id: str):
     try:
@@ -96,7 +106,7 @@ def get_rate_config(id: str):
 
 @app.post(
     "/v1/chat",
-    summary="Public entry point: checks burst limit, checks budget, then forwards to Prompt Service",
+    summary="Public entry point: checks burst bucket, checks budget, then forwards to Prompt Service",
 )
 async def chat_entrypoint(payload: ChatRequest, response: Response):
     # 1. Estimate token usage
@@ -104,7 +114,7 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
         payload.prompt_name, payload.variables
     )
 
-    # 2. Check and consume from Redis burst bucket
+    # 2. Check and consume from Redis refill token bucket
     try:
         burst_result = check_and_consume_burst(
             tenant_id=payload.tenant_id,
@@ -117,14 +127,16 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
         )
 
     if not burst_result["allowed"]:
-        response.headers["Retry-After"] = str(burst_result.get("reset_in_seconds", 60))
+        retry_after = burst_result.get("retry_after_seconds", 60)
+        response.headers["Retry-After"] = str(retry_after)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={
                 "error": "BURST_LIMIT_EXCEEDED",
                 "message": burst_result["message"],
                 "remaining_burst_tokens": burst_result.get("remaining_burst_tokens", 0),
-                "reset_in_seconds": burst_result.get("reset_in_seconds", 0),
+                "refill_rate": burst_result.get("refill_rate", 0),
+                "retry_after_seconds": retry_after,
             },
         )
 
@@ -135,15 +147,6 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
     )
 
     if not budget_result["allowed"]:
-        # Refund burst tokens back to Redis on budget failure
-        try:
-            r = get_redis_client()
-            burst_key = f"rate:burst:{payload.tenant_id}"
-            if r.exists(burst_key):
-                r.incrby(burst_key, estimated_tokens)
-        except Exception:
-            pass
-
         http_code = budget_result.get("status_code", 429)
         raise HTTPException(
             status_code=http_code,
@@ -155,7 +158,7 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
         )
 
     # 4. Forward to Prompt Service /generate
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=40.0) as client:
         try:
             forward_res = await client.post(
                 f"{PROMPT_SERVICE_URL}/generate",
@@ -172,10 +175,13 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
             )
 
     if forward_res.status_code != 200:
-        raise HTTPException(
-            status_code=forward_res.status_code,
-            detail=forward_res.json() if forward_res.headers.get("content-type") == "application/json" else forward_res.text,
-        )
+        # Safely parse error body from Prompt Service
+        content_type = forward_res.headers.get("content-type", "")
+        if "application/json" in content_type:
+            detail = forward_res.json()
+        else:
+            detail = forward_res.text
+        raise HTTPException(status_code=forward_res.status_code, detail=detail)
 
     prompt_data = forward_res.json()
 
@@ -183,7 +189,9 @@ async def chat_entrypoint(payload: ChatRequest, response: Response):
     if budget_result.get("is_past_soft_limit"):
         response.headers["X-Budget-Warning"] = "Soft limit threshold exceeded"
 
-    response.headers["X-Remaining-Burst-Tokens"] = str(burst_result.get("remaining_burst_tokens", 0))
+    response.headers["X-Remaining-Burst-Tokens"] = str(
+        burst_result.get("remaining_burst_tokens", 0)
+    )
 
     return {
         "status": "success",
